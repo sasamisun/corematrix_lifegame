@@ -1,0 +1,16 @@
+# ============================================================================
+#  sdkconfig の初期値です。
+#  ここに書いた設定は、初回ビルド時（sdkconfig が無いとき）に反映されます。
+# ============================================================================
+
+# 対象チップは ESP32-C61 です。
+CONFIG_IDF_TARGET="esp32c61"
+
+# CoreMatrix のフラッシュは 16MB です。
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# FreeRTOS のティックを 1ms にして、待ち時間を細かく指定できるようにします。
+CONFIG_FREERTOS_HZ=1000
+
+# ログ（printf / ESP_LOG）は USB 経由（USB-Serial/JTAG）で出力します。
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

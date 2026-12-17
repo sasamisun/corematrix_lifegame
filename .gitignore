@@ -1,0 +1,10 @@
+# ビルド成果物です。
+build/
+# idf.py menuconfig で生成される設定ファイルです（初期値は sdkconfig.defaults にあります）。
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# 配布用の bin は GitHub の Releases に置くため、リポジトリには含めません。
+release/*.bin
