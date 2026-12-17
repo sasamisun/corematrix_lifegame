@@ -27,6 +27,14 @@ static const char *TAG = "m5ioe1";
 /* M5IOE1 は 100kHz で通信します。 */
 #define M5IOE1_I2C_SPEED_HZ 100000
 
+/*
+ * 起動待ちの設定です。
+ * 電源 ON 直後は M5IOE1 の中のマイコンがまだ起動中で、I2C に応答しないことがあります。
+ * そのため、最大 1000ms まで 10ms おきに応答を確認します。
+ */
+#define M5IOE1_STARTUP_WAIT_MAX_MS 1000
+#define M5IOE1_STARTUP_POLL_MS     10
+
 static i2c_master_dev_handle_t s_dev = NULL;
 
 /* 端子 pin に対応するレジスタ番号を返します。 */
@@ -48,13 +56,26 @@ esp_err_t m5ioe1_init(void)
         return err;
     }
 
-    /* 固有 ID を読んで、M5IOE1 が応答するか確認します。 */
+    /*
+     * 固有 ID を読んで、M5IOE1 が応答するか確認します。
+     * 電源 ON 直後は M5IOE1 の中のマイコンがまだ起動中で応答しないことがあるので、
+     * 読めるまで少しずつ待ちながら繰り返します。
+     */
     uint8_t uid[2] = {0};
-    err = i2c_bus_read_reg(s_dev, REG_UID_L, uid, sizeof(uid));
+    int waited_ms = 0;
+    while (true) {
+        err = i2c_bus_read_reg(s_dev, REG_UID_L, uid, sizeof(uid));
+        if (err == ESP_OK || waited_ms >= M5IOE1_STARTUP_WAIT_MAX_MS) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(M5IOE1_STARTUP_POLL_MS));
+        waited_ms += M5IOE1_STARTUP_POLL_MS;
+    }
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "M5IOE1 が応答しません: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "M5IOE1 が応答しません（%d ms 待ちました）: %s", waited_ms, esp_err_to_name(err));
         return err;
     }
+    ESP_LOGI(TAG, "M5IOE1 の応答を確認しました（%d ms 待ちました）", waited_ms);
 
     /* アイドル時の I2C スリープを止め、常に応答するようにします。 */
     err = i2c_bus_write_reg8(s_dev, REG_I2C_CFG, 0x00);

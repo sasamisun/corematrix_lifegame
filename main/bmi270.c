@@ -50,6 +50,13 @@ static const char *TAG = "bmi270";
 /* BMI270 とは 400kHz で通信します。 */
 #define BMI270_I2C_SPEED_HZ 400000
 
+/*
+ * 起動待ちの設定です。
+ * 電源 ON 直後に応答が遅れることがあるので、最大 200ms まで 10ms おきにチップ ID を確認します。
+ */
+#define BMI270_STARTUP_WAIT_MAX_MS 200
+#define BMI270_STARTUP_POLL_MS     10
+
 static i2c_master_dev_handle_t s_dev = NULL;
 
 /* 設定ファイルを少しずつ BMI270 に書き込みます。 */
@@ -84,9 +91,20 @@ esp_err_t bmi270_init(void)
         return err;
     }
 
-    /* 1. チップ ID を確認します。 */
+    /*
+     * 1. チップ ID を確認します。
+     *    電源 ON 直後は応答が遅れることがあるので、正しい ID が読めるまで少し待ちながら繰り返します。
+     */
     uint8_t chip_id = 0;
-    err = i2c_bus_read_reg8(s_dev, REG_CHIP_ID, &chip_id);
+    int waited_ms = 0;
+    while (true) {
+        err = i2c_bus_read_reg8(s_dev, REG_CHIP_ID, &chip_id);
+        if ((err == ESP_OK && chip_id == BMI270_CHIP_ID) || waited_ms >= BMI270_STARTUP_WAIT_MAX_MS) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(BMI270_STARTUP_POLL_MS));
+        waited_ms += BMI270_STARTUP_POLL_MS;
+    }
     if (err != ESP_OK || chip_id != BMI270_CHIP_ID) {
         ESP_LOGE(TAG, "BMI270 が見つかりません（ID: 0x%02X）", chip_id);
         return (err != ESP_OK) ? err : ESP_ERR_NOT_FOUND;

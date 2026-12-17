@@ -12,6 +12,8 @@
 #include "tm1680.h"
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "i2c_bus.h"
 
 static const char *TAG = "tm1680";
@@ -27,6 +29,14 @@ static const char *TAG = "tm1680";
 
 /* TM1680 とは 400kHz で通信します。 */
 #define TM1680_I2C_SPEED_HZ 400000
+
+/*
+ * 起動待ちの設定です。
+ * 電源 ON 直後は M5PM1・M5IOE1 の中のマイコンが起動中で、TM1680 の電源が入るのが遅れることがあります。
+ * そのため、最大 1000ms まで 10ms おきに応答を確認します。
+ */
+#define TM1680_STARTUP_WAIT_MAX_MS 1000
+#define TM1680_STARTUP_POLL_MS     10
 
 static i2c_master_dev_handle_t s_dev = NULL;
 
@@ -52,7 +62,27 @@ esp_err_t tm1680_init(void)
         CMD_PWM_DUTY + 1,
         CMD_LED_ON,
     };
-    for (size_t i = 0; i < sizeof(init_cmds); ++i) {
+    /*
+     * 最初のコマンドは、TM1680 が応答するまで少しずつ待ちながら繰り返し送ります。
+     * TM1680 の電源は M5IOE1 経由で入れた直後なので、まだ準備中のことがあるためです。
+     */
+    int waited_ms = 0;
+    while (true) {
+        err = send_command(init_cmds[0]);
+        if (err == ESP_OK || waited_ms >= TM1680_STARTUP_WAIT_MAX_MS) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(TM1680_STARTUP_POLL_MS));
+        waited_ms += TM1680_STARTUP_POLL_MS;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "TM1680 が応答しません（%d ms 待ちました）: %s", waited_ms, esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "TM1680 の応答を確認しました（%d ms 待ちました）", waited_ms);
+
+    /* 残りのコマンドを順番に送ります。 */
+    for (size_t i = 1; i < sizeof(init_cmds); ++i) {
         err = send_command(init_cmds[i]);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "TM1680 が応答しません: %s", esp_err_to_name(err));

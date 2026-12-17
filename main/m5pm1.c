@@ -6,7 +6,11 @@
  */
 #include "m5pm1.h"
 
+#include <stdbool.h>
+
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "i2c_bus.h"
 
 static const char *TAG = "m5pm1";
@@ -28,6 +32,14 @@ static const char *TAG = "m5pm1";
 /* M5PM1 は 100kHz で通信します。 */
 #define M5PM1_I2C_SPEED_HZ 100000
 
+/*
+ * 起動待ちの設定です。
+ * 電源 ON 直後は M5PM1 の中のマイコンがまだ起動中で、I2C に応答しないことがあります。
+ * そのため、最大 1000ms まで 10ms おきに応答を確認します。
+ */
+#define M5PM1_STARTUP_WAIT_MAX_MS 1000
+#define M5PM1_STARTUP_POLL_MS     10
+
 static i2c_master_dev_handle_t s_dev = NULL;
 
 esp_err_t m5pm1_init(void)
@@ -37,17 +49,38 @@ esp_err_t m5pm1_init(void)
         return err;
     }
 
-    /* デバイス ID を読んで、M5PM1 が応答するか確認します。 */
-    uint8_t id[2] = {0};
-    err = i2c_bus_read_reg(s_dev, REG_DEVICE_ID, id, sizeof(id));
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "M5PM1 が応答しません: %s", esp_err_to_name(err));
-        return err;
+    /*
+     * デバイス ID を読んで、M5PM1 が応答するか確認します。
+     * 電源 ON 直後は M5PM1 の中のマイコンがまだ起動中で応答しないことがあるので、
+     * 正しい ID が読めるまで少しずつ待ちながら繰り返します。
+     */
+    uint16_t device_id = 0;
+    bool id_read = false;  /* 一度でも ID を読めたかどうかです。 */
+    int waited_ms = 0;
+    while (true) {
+        uint8_t id[2] = {0};
+        err = i2c_bus_read_reg(s_dev, REG_DEVICE_ID, id, sizeof(id));
+        if (err == ESP_OK) {
+            id_read = true;
+            device_id = (uint16_t)((id[1] << 8) | id[0]);
+            if (device_id == M5PM1_DEVICE_ID) {
+                break;
+            }
+        }
+        if (waited_ms >= M5PM1_STARTUP_WAIT_MAX_MS) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(M5PM1_STARTUP_POLL_MS));
+        waited_ms += M5PM1_STARTUP_POLL_MS;
     }
-    const uint16_t device_id = (uint16_t)((id[1] << 8) | id[0]);
+    if (!id_read) {
+        ESP_LOGE(TAG, "M5PM1 が応答しません（%d ms 待ちました）: %s", waited_ms, esp_err_to_name(err));
+        return (err != ESP_OK) ? err : ESP_FAIL;
+    }
     if (device_id != M5PM1_DEVICE_ID) {
-        ESP_LOGW(TAG, "デバイス ID が想定と違います: 0x%04X", device_id);
+        ESP_LOGW(TAG, "デバイス ID が想定と違います: 0x%04X（%d ms 待ちました）", device_id, waited_ms);
     }
+    ESP_LOGI(TAG, "M5PM1 の応答を確認しました（%d ms 待ちました）", waited_ms);
 
     /* アイドル時の I2C スリープとウォッチドッグを止め、常に応答するようにします。 */
     i2c_bus_write_reg8(s_dev, REG_I2C_CFG, 0x00);
